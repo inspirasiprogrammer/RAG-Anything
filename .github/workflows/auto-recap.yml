@@ -1,0 +1,114 @@
+name: Auto Daily Commit Recap
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'reports/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  recap:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate daily commit recap
+        id: recap
+        run: |
+          export TZ="Asia/Jakarta"
+          TODAY=$(date +"%Y-%m-%d")
+          NOW=$(date +"%Y-%m-%d %H:%M:%S WIB")
+          SINCE="${TODAY} 00:00:00 +0700"
+
+          mkdir -p reports
+          OUT_FILE="reports/${TODAY}.md"
+
+          FEAT_LIST=""
+          FIX_LIST=""
+          DOCS_LIST=""
+          REFACTOR_LIST=""
+          MERGE_LIST=""
+          OTHER_LIST=""
+          TOTAL=0
+
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            HASH=$(printf '%s' "$line" | cut -d'|' -f1)
+            AUTHOR=$(printf '%s' "$line" | cut -d'|' -f2)
+            MSG=$(printf '%s' "$line" | cut -d'|' -f3-)
+
+            case "$MSG" in
+              *"[skip ci]"*)
+                continue
+                ;;
+            esac
+
+            TOTAL=$((TOTAL + 1))
+            ITEM="- \`${HASH}\` ${MSG} — *${AUTHOR}*"
+
+            if printf '%s' "$MSG" | grep -qE '^feat(\([^)]+\))?!?:'; then
+              FEAT_LIST="${FEAT_LIST}${ITEM}"$'\n'
+            elif printf '%s' "$MSG" | grep -qE '^fix(\([^)]+\))?!?:'; then
+              FIX_LIST="${FIX_LIST}${ITEM}"$'\n'
+            elif printf '%s' "$MSG" | grep -qE '^docs(\([^)]+\))?!?:'; then
+              DOCS_LIST="${DOCS_LIST}${ITEM}"$'\n'
+            elif printf '%s' "$MSG" | grep -qE '^(refactor|chore|style|test|perf)(\([^)]+\))?!?:'; then
+              REFACTOR_LIST="${REFACTOR_LIST}${ITEM}"$'\n'
+            elif printf '%s' "$MSG" | grep -qE '^Merge '; then
+              MERGE_LIST="${MERGE_LIST}${ITEM}"$'\n'
+            else
+              OTHER_LIST="${OTHER_LIST}${ITEM}"$'\n'
+            fi
+          done < <(git log --since="$SINCE" --pretty=format:"%h|%an|%s")
+
+          {
+            echo "# Rekapan Commit Harian (${TODAY})"
+            echo ""
+            echo "- **Zona Waktu:** Asia/Jakarta (WIB)"
+            echo "- **Terakhir Diperbarui:** ${NOW}"
+            echo "- **Total Commit:** ${TOTAL}"
+            echo ""
+            echo "## Fitur Baru (\`feat\`)"
+            if [ -n "$FEAT_LIST" ]; then printf '%s' "$FEAT_LIST"; else echo "- _Tidak ada_"; fi
+            echo ""
+            echo "## Perbaikan Bug (\`fix\`)"
+            if [ -n "$FIX_LIST" ]; then printf '%s' "$FIX_LIST"; else echo "- _Tidak ada_"; fi
+            echo ""
+            echo "## Dokumentasi (\`docs\`)"
+            if [ -n "$DOCS_LIST" ]; then printf '%s' "$DOCS_LIST"; else echo "- _Tidak ada_"; fi
+            echo ""
+            echo "## Refactor / Chore (\`refactor\`, \`chore\`, \`style\`, \`test\`, \`perf\`)"
+            if [ -n "$REFACTOR_LIST" ]; then printf '%s' "$REFACTOR_LIST"; else echo "- _Tidak ada_"; fi
+            echo ""
+            echo "## Merge Pull Request (\`Merge \`)"
+            if [ -n "$MERGE_LIST" ]; then printf '%s' "$MERGE_LIST"; else echo "- _Tidak ada_"; fi
+            echo ""
+            echo "## Lainnya"
+            if [ -n "$OTHER_LIST" ]; then printf '%s' "$OTHER_LIST"; else echo "- _Tidak ada_"; fi
+            echo ""
+          } > "$OUT_FILE"
+
+          echo "TODAY=${TODAY}" >> "$GITHUB_OUTPUT"
+
+      - name: Commit and push recap
+        run: |
+          TODAY="${{ steps.recap.outputs.TODAY }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "reports/${TODAY}.md"
+          if ! git diff --cached --quiet; then
+            git commit -m "docs: auto-recap ${TODAY} [skip ci]"
+            git push
+          else
+            echo "No changes to commit."
+          fi
